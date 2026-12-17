@@ -4,11 +4,15 @@ import com.cattle.config.AppProperties;
 import com.cattle.config.LambdaContext;
 import com.cattle.config.TablesConfig;
 import com.cattle.entities.bovines.BovineIdentityItem;
+import com.cattle.entities.bovines.ProfileLifecycle;
 import com.cattle.enums.LogType;
+import com.cattle.enums.profiles.LifecycleStatus;
+import com.cattle.enums.profiles.Source;
 import com.cattle.exceptions.RepositoryException;
 import com.cattle.exceptions.ServiceException;
 import com.cattle.repository.BovineRepository;
 import com.cattle.repository.CounterRepository;
+import com.cattle.repository.ProfileLifecycleRepository;
 import org.springframework.stereotype.Service;
 
 import java.time.ZoneId;
@@ -20,19 +24,27 @@ import java.util.Optional;
 @Service
 public class BovineService {
 
+    private static final String LIFECYCLE_SK = "PROFILE#LIFECYCLE";
+
     private final BovineRepository bovineRepository;
     private final LambdaContext lambdaContext;
     private  final CounterRepository counterRepository;
     private final String tableBovines;
     private final ZoneId zoneId;
+    private final ProfileLifecycleRepository lifecycleRepository;
+    private final LifecycleRecalculationService lifecycleRecalculationService;
 
     public BovineService(BovineRepository bovineRepository, LambdaContext lambdaContext,
-                         CounterRepository counterRepository, TablesConfig tablesConfig, AppProperties appProperties) {
+                         CounterRepository counterRepository, TablesConfig tablesConfig, AppProperties appProperties,
+                         ProfileLifecycleRepository lifecycleRepository,
+                         LifecycleRecalculationService lifecycleRecalculationService) {
         this.lambdaContext = lambdaContext;
         this.bovineRepository = bovineRepository;
         this.counterRepository = counterRepository;
         this.tableBovines = tablesConfig.getBovines();
         this.zoneId = ZoneId.of(appProperties.getTimezone());
+        this.lifecycleRepository = lifecycleRepository;
+        this.lifecycleRecalculationService = lifecycleRecalculationService;
     }
 
     public Optional<List<BovineIdentityItem>> findAll() {
@@ -55,6 +67,11 @@ public class BovineService {
         }
     }
 
+    /**
+     * Da de alta el bovino: perfil de ciclo de vida activo + identidad. Sin el perfil, el summary queda
+     * sin enabled/status y el bovino aparece inactivo. El perfil se escribe primero: si falla no queda un
+     * bovino a medias, y si falla la identidad el perfil huérfano no se ve en ningún listado.
+     */
     public Optional<BovineIdentityItem> save(BovineIdentityItem bovineIdentityItem) {
         try {
             String counter = counterRepository.getNextId(tableBovines);
@@ -68,11 +85,29 @@ public class BovineService {
             bovineIdentityItem.setCreatedAt(localDate);
             bovineIdentityItem.setUpdatedAt(localDate);
             lambdaContext.logInfo(LogType.SERVICE, "Generated new ID for bovine: " + counter);
+            lifecycleRepository.create(buildInitialLifecycle(bovineIdentityItem));
             return bovineRepository.save(bovineIdentityItem);
         } catch (RepositoryException e) {
             lambdaContext.logException(LogType.SERVICE, "Failed to save bovine: " + e.getMessage());
             throw new ServiceException("Failed to save bovine", e);
         }
+    }
+
+    /** Perfil inicial: activo, con etapa y categoría calculadas por las mismas reglas del refresco diario. */
+    private ProfileLifecycle buildInitialLifecycle(BovineIdentityItem bovine) {
+        ProfileLifecycle lifecycle = ProfileLifecycle.builder()
+                .pk(bovine.getPk())
+                .sk(LIFECYCLE_SK)
+                .gsi1pk("PROFILE")
+                .gsi1sk(bovine.getPk() + "#LIFECYCLE")
+                .status(LifecycleStatus.OPEN)
+                .enabled(true)
+                .lifeStageSource(Source.AUTO)
+                .categorySource(Source.AUTO)
+                .createdAt(bovine.getCreatedAt())
+                .build();
+        return lifecycleRecalculationService.applyRecalculation(lifecycle,
+                lifecycleRecalculationService.recalculate(bovine, lifecycle));
     }
 
     private String getLocalDate() {

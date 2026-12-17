@@ -137,8 +137,19 @@ public class BovineSummaryService {
             if (bovineOpt.isEmpty()) {
                 throw new ServiceException("Bovine not found with ID: " + bovineId);
             }
-            BovineIdentityItem bovineIdentityItem = bovineOpt.get();
+            return refreshSummaryFrom(bovineOpt.get());
+        } catch (RepositoryException e) {
+            lambdaContext.logException(LogType.SERVICE, "Failed to refresh summary: " + e.getMessage());
+            throw new ServiceException("Failed to refresh summary", e);
+        }
+    }
 
+    /**
+     * Regenera el resumen a partir de una identidad ya cargada. Úsalo justo después de guardarla: evita
+     * releerla, que con lectura eventual de DynamoDB podría no encontrarla todavía.
+     */
+    public BovineSummaryDTO refreshSummaryFrom(BovineIdentityItem bovineIdentityItem) {
+        try {
             // Construir summary
             BovineSummary summary = buildSummary(bovineIdentityItem, currentAlertThresholds());
 

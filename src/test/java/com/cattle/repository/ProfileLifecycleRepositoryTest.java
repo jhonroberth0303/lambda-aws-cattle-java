@@ -20,6 +20,8 @@ import software.amazon.awssdk.enhanced.dynamodb.DynamoDbTable;
 import software.amazon.awssdk.enhanced.dynamodb.Key;
 import software.amazon.awssdk.enhanced.dynamodb.TableSchema;
 import software.amazon.awssdk.enhanced.dynamodb.model.PageIterable;
+import software.amazon.awssdk.enhanced.dynamodb.model.PutItemEnhancedRequest;
+import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException;
 import software.amazon.awssdk.services.dynamodb.model.DynamoDbException;
 import software.amazon.awssdk.services.dynamodb.model.ResourceNotFoundException;
 
@@ -151,6 +153,29 @@ class ProfileLifecycleRepositoryTest {
         assertThrows(RepositoryException.class, () -> repository.save(entity));
 
         verify(lambdaContext).logException(eq(LogType.REPOSITORY), eq("Error saving ProfileLifecycle"), any(DynamoDbException.class));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void create_writesOnlyIfProfileDoesNotExist() {
+        ProfileLifecycle entity = createProfileLifecycle();
+        ArgumentCaptor<PutItemEnhancedRequest<ProfileLifecycle>> captor =
+                ArgumentCaptor.forClass(PutItemEnhancedRequest.class);
+
+        assertSame(entity, repository.create(entity));
+
+        verify(table).putItem(captor.capture());
+        assertSame(entity, captor.getValue().item());
+        assertEquals("attribute_not_exists(pk)", captor.getValue().conditionExpression().expression());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void create_existingProfile_throwsRepositoryException() {
+        doThrow(ConditionalCheckFailedException.builder().message("exists").build())
+                .when(table).putItem(any(PutItemEnhancedRequest.class));
+
+        assertThrows(RepositoryException.class, () -> repository.create(createProfileLifecycle()));
     }
 
     @Test

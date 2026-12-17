@@ -4,17 +4,30 @@ import com.cattle.config.AppProperties;
 import com.cattle.config.LambdaContext;
 import com.cattle.config.TablesConfig;
 import com.cattle.entities.bovines.BovineIdentityItem;
+import com.cattle.entities.bovines.ProfileLifecycle;
+import com.cattle.enums.profiles.BovineCategory;
+import com.cattle.enums.profiles.LifeStage;
+import com.cattle.enums.profiles.LifecycleStatus;
+import com.cattle.enums.profiles.Source;
 import com.cattle.exceptions.RepositoryException;
 import com.cattle.exceptions.ServiceException;
+import com.cattle.repository.BovineEventRepository;
 import com.cattle.repository.BovineRepository;
 import com.cattle.repository.CounterRepository;
+import com.cattle.repository.ProfileLifecycleRepository;
+import com.cattle.rules.BovineCategoryRulesConfig;
+import com.cattle.rules.BovineCategoryRulesService;
 import com.cattle.utils.TestDataBuilder;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 
+import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -43,6 +56,12 @@ class BovineIdentityItemServiceTest {
     @Mock
     private CounterRepository counterRepository;
 
+    @Mock
+    private ProfileLifecycleRepository lifecycleRepository;
+
+    @Mock
+    private BovineEventRepository bovineEventRepository;
+
     private BovineService bovineService;
 
     @BeforeEach
@@ -50,7 +69,25 @@ class BovineIdentityItemServiceTest {
         openMocks(this);
         TablesConfig tablesConfig = new TablesConfig();
         tablesConfig.setBovines("Bovines");
-        bovineService = new BovineService(bovineRepository, lambdaContext, counterRepository, tablesConfig, new AppProperties());
+        bovineService = new BovineService(bovineRepository, lambdaContext, counterRepository, tablesConfig, new AppProperties(),
+                lifecycleRepository,
+                new LifecycleRecalculationService(new BovineCategoryRulesService(calfRules()), bovineEventRepository));
+    }
+
+    /** Reglas mínimas: menor de 6 meses = CALF. */
+    private static BovineCategoryRulesConfig calfRules() {
+        BovineCategoryRulesConfig.LifeStageRule stage = new BovineCategoryRulesConfig.LifeStageRule();
+        stage.setMaxAge(6);
+        stage.setStage("CALF");
+        BovineCategoryRulesConfig.CategoryRule category = new BovineCategoryRulesConfig.CategoryRule();
+        category.setMaxAge(6);
+        category.setCategory("CALF");
+        BovineCategoryRulesConfig.FarmRules farm = new BovineCategoryRulesConfig.FarmRules();
+        farm.setLifeStage(List.of(stage));
+        farm.setFemale(List.of(category));
+        BovineCategoryRulesConfig config = new BovineCategoryRulesConfig();
+        config.setFarms(Map.of("F001", farm, "default", farm));
+        return config;
     }
 
     // ==================== findAll Tests ====================
@@ -216,6 +253,44 @@ class BovineIdentityItemServiceTest {
 
         // Act & Assert
         assertThrows(ServiceException.class, () -> bovineService.save(bovineIdentityItem));
+    }
+
+    @Test
+    void save_createsActiveLifecycleProfileBeforeIdentity() {
+        BovineIdentityItem calf = TestDataBuilder.createBovine("F001", "calf");
+        calf.setBornDate(LocalDate.now().minusMonths(2).toString());
+        when(counterRepository.getNextId(any())).thenReturn("300");
+        when(bovineRepository.save(any(BovineIdentityItem.class)))
+                .thenAnswer(invocation -> Optional.of(invocation.getArgument(0)));
+
+        bovineService.save(calf);
+
+        ArgumentCaptor<ProfileLifecycle> captor = ArgumentCaptor.forClass(ProfileLifecycle.class);
+        InOrder order = inOrder(lifecycleRepository, bovineRepository);
+        order.verify(lifecycleRepository).create(captor.capture());
+        order.verify(bovineRepository).save(calf);
+        ProfileLifecycle lifecycle = captor.getValue();
+        assertEquals("BOVINE#300", lifecycle.getPk());
+        assertEquals("PROFILE#LIFECYCLE", lifecycle.getSk());
+        assertEquals("PROFILE", lifecycle.getGsi1pk());
+        assertEquals("BOVINE#300#LIFECYCLE", lifecycle.getGsi1sk());
+        assertEquals(LifecycleStatus.OPEN, lifecycle.getStatus());
+        assertEquals(Boolean.TRUE, lifecycle.getEnabled());
+        assertEquals(LifeStage.CALF, lifecycle.getLifeStage());
+        assertEquals(BovineCategory.CALF, lifecycle.getCategory());
+        assertEquals(Source.AUTO, lifecycle.getCategorySource());
+        assertNotNull(lifecycle.getNextRecalcDate());
+    }
+
+    @Test
+    void save_lifecycleFails_doesNotSaveIdentity() {
+        when(counterRepository.getNextId(any())).thenReturn("300");
+        when(lifecycleRepository.create(any())).thenThrow(new RepositoryException("exists"));
+        BovineIdentityItem bovine = TestDataBuilder.createBovine("F001", "cow");
+
+        assertThrows(ServiceException.class, () -> bovineService.save(bovine));
+
+        verify(bovineRepository, never()).save(any());
     }
 
     // ==================== update Tests ====================
