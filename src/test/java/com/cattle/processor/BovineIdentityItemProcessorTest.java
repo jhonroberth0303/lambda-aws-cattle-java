@@ -7,6 +7,7 @@ import com.cattle.exceptions.ProcessingException;
 import com.cattle.exceptions.ServiceException;
 import com.cattle.mapper.BovinesMapperImpl;
 import com.cattle.services.BovineService;
+import com.cattle.services.BovineSummaryService;
 import com.cattle.utils.TestDataBuilder;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
@@ -42,12 +43,15 @@ class BovineIdentityItemProcessorTest {
     @Mock
     private LambdaContext lambdaContext;
 
+    @Mock
+    private BovineSummaryService bovineSummaryService;
+
     private BovineProcessor bovineProcessor;
 
     @BeforeEach
     void setUp() {
         openMocks(this);
-        bovineProcessor = new BovineProcessor(bovineService, bovinesMapper, lambdaContext);
+        bovineProcessor = new BovineProcessor(bovineService, bovinesMapper, lambdaContext, bovineSummaryService);
     }
 
     // ==================== findAll Tests ====================
@@ -192,6 +196,33 @@ class BovineIdentityItemProcessorTest {
         // Act & Assert
         assertThrows(ProcessingException.class, () -> bovineProcessor.save(inputDTO));
         verify(bovineService, times(1)).save(entity);
+        verifyNoInteractions(bovineSummaryService);
+    }
+
+    @Test
+    void save_createsSummaryWithSavedIdentity() {
+        BovineDTO inputDTO = BovineDTO.builder().name("Test").build();
+        BovineIdentityItem entity = TestDataBuilder.createBovine("F001", "calf");
+        BovineIdentityItem saved = TestDataBuilder.createBovine("F001", "calf");
+        when(bovinesMapper.toEntity(inputDTO)).thenReturn(entity);
+        when(bovineService.save(entity)).thenReturn(Optional.of(saved));
+        when(bovinesMapper.toDTO(saved)).thenReturn(inputDTO);
+
+        bovineProcessor.save(inputDTO);
+
+        verify(bovineSummaryService).refreshSummaryFrom(saved);
+    }
+
+    @Test
+    void save_summaryFails_stillReturnsSavedBovine() {
+        BovineDTO inputDTO = BovineDTO.builder().name("Test").build();
+        BovineIdentityItem entity = TestDataBuilder.createBovine("F001", "calf");
+        when(bovinesMapper.toEntity(inputDTO)).thenReturn(entity);
+        when(bovineService.save(entity)).thenReturn(Optional.of(entity));
+        when(bovinesMapper.toDTO(entity)).thenReturn(inputDTO);
+        when(bovineSummaryService.refreshSummaryFrom(entity)).thenThrow(new ServiceException("Summary error"));
+
+        assertTrue(bovineProcessor.save(inputDTO).isPresent());
     }
 
     // ==================== update Tests ====================
@@ -244,5 +275,32 @@ class BovineIdentityItemProcessorTest {
         // Act & Assert
         assertThrows(ProcessingException.class, () -> bovineProcessor.update(inputDTO));
         verify(bovineService, times(1)).update(entity);
+        verifyNoInteractions(bovineSummaryService);
+    }
+
+    @Test
+    void update_refreshesSummaryWithMergedIdentity() {
+        BovineDTO inputDTO = BovineDTO.builder().bovineId(123).name("Updated Cow").build();
+        BovineIdentityItem changes = TestDataBuilder.createBovine("F001", "cow");
+        BovineIdentityItem merged = TestDataBuilder.createBovine("F001", "cow");
+        when(bovinesMapper.toEntity(inputDTO)).thenReturn(changes);
+        when(bovineService.update(changes)).thenReturn(Optional.of(merged));
+        when(bovinesMapper.toDTO(merged)).thenReturn(inputDTO);
+
+        bovineProcessor.update(inputDTO);
+
+        verify(bovineSummaryService).refreshSummaryFrom(same(merged));
+    }
+
+    @Test
+    void update_summaryFails_stillReturnsUpdatedBovine() {
+        BovineDTO inputDTO = BovineDTO.builder().bovineId(123).name("Test").build();
+        BovineIdentityItem entity = TestDataBuilder.createBovine("F001", "cow");
+        when(bovinesMapper.toEntity(inputDTO)).thenReturn(entity);
+        when(bovineService.update(entity)).thenReturn(Optional.of(entity));
+        when(bovinesMapper.toDTO(entity)).thenReturn(inputDTO);
+        when(bovineSummaryService.refreshSummaryFrom(entity)).thenThrow(new ServiceException("Summary error"));
+
+        assertTrue(bovineProcessor.update(inputDTO).isPresent());
     }
 }

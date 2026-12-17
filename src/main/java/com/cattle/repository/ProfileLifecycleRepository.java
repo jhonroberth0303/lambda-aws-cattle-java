@@ -8,8 +8,10 @@ import com.cattle.exceptions.RepositoryException;
 import org.springframework.stereotype.Repository;
 import software.amazon.awssdk.enhanced.dynamodb.DynamoDbEnhancedClient;
 import software.amazon.awssdk.enhanced.dynamodb.DynamoDbTable;
+import software.amazon.awssdk.enhanced.dynamodb.Expression;
 import software.amazon.awssdk.enhanced.dynamodb.Key;
 import software.amazon.awssdk.enhanced.dynamodb.TableSchema;
+import software.amazon.awssdk.enhanced.dynamodb.model.PutItemEnhancedRequest;
 import software.amazon.awssdk.services.dynamodb.model.DynamoDbException;
 import software.amazon.awssdk.services.dynamodb.model.ResourceNotFoundException;
 
@@ -47,6 +49,20 @@ public class ProfileLifecycleRepository {
         } catch (DynamoDbException ex) {
             lambdaContext.logException(LogType.REPOSITORY, "Error finding all ProfileLifecycle", ex);
             throw new RepositoryException("Unexpected error finding all ProfileLifecycle", ex);
+        }
+    }
+
+    /** Crea el perfil solo si no existe; nunca sobrescribe el de otro bovino (ver DT-20261121). */
+    public ProfileLifecycle create(ProfileLifecycle entity) {
+        try {
+            table.putItem(PutItemEnhancedRequest.builder(ProfileLifecycle.class)
+                    .item(entity)
+                    .conditionExpression(Expression.builder().expression("attribute_not_exists(pk)").build())
+                    .build());
+            return entity;
+        } catch (DynamoDbException ex) {
+            lambdaContext.logException(LogType.REPOSITORY, "Error creating ProfileLifecycle", ex);
+            throw new RepositoryException("Unexpected error creating ProfileLifecycle", ex);
         }
     }
 
